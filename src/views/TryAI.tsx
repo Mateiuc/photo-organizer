@@ -5,11 +5,11 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { NEEDS_SIGN_IN } from '../drive/api';
 import { NO_HELPER, NOT_SIGNED_IN, RELOAD } from '../gphotos/bridge';
 import type { Item } from '../lib/model';
-import { loadShapes } from '../lib/picture';
+import { toJpeg } from '../ai/photo';
 import { hasFile } from '../local/fs';
 import {
   askPhoto, findOllama, GROUP_INFO, hasModel, installedModels, localAccess, MODEL_GB, MODEL_NAME, pickSample,
-  pullModel, roughTime, SEND_SIZE, SETUP_FILE, type Answer, type Found,
+  pullModel, roughTime, SETUP_FILE, type Answer, type Found,
 } from '../ai/ollama';
 
 const TEST_COUNT = 20;
@@ -20,20 +20,6 @@ const WHY_UNREAD = [NEEDS_SIGN_IN, NO_HELPER, NOT_SIGNED_IN, RELOAD];
 interface Row { it: Item; url: string; answer: Answer; seconds: number; loadSeconds: number }
 interface Pull { status: string; done: number; total: number; error?: string; running: boolean }
 interface Test { running: boolean; rows: Row[]; skipped: number; why?: string; error?: string; noPhotos?: boolean }
-
-/** The photo as the AI gets it: a JPEG with its longer side at most SEND_SIZE. */
-async function toJpeg(it: Item): Promise<{ url: string; b64: string } | undefined> {
-  const r = await loadShapes(it, SEND_SIZE, [{ long: SEND_SIZE }]);
-  if (!r) return undefined;
-  const bmp = r.bmps[0];
-  try {
-    const c = new OffscreenCanvas(bmp.width, bmp.height);
-    c.getContext('2d')!.drawImage(bmp, 0, 0);
-    const blob = await c.convertToBlob({ type: 'image/jpeg', quality: 0.85 });
-    const url = await new Promise<string>((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result as string); fr.onerror = () => rej(fr.error); fr.readAsDataURL(blob); });
-    return { url, b64: url.slice(url.indexOf(',') + 1) };
-  } finally { bmp.close(); }
-}
 
 const gb = (b: number) => (b / 1e9).toFixed(1);
 const secs = (s: number) => `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;

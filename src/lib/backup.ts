@@ -15,6 +15,10 @@
 //   topics.json            search topics (like "Cars") and the photos each one found
 //   sort-0001.json …       what the Clean-up AI saw in each photo. Written once, never changed.
 //   cleanup.json           your fixes and checks on the Clean-up page
+//   gemma-0001.json …      what Gemma 4 (the free AI on this PC) said about each photo, 200 photos a file. Written
+//                          once, never changed.
+//   gemma-open.json        …and the newest answers (fewer than 200), rewritten within seconds of each answer, so
+//                          another computer carries on from the last photo that got one
 //   kept.json              duplicate sets you said to keep as they are ("Keep both")
 //   newfaces-0001.json …   while the photos are read again with the stronger face AI: the faces found so far
 //   newfaces.json          …and which photos are done
@@ -33,11 +37,13 @@ import { markPicsBackedUp, picChanges, picturesReady, replaceAllPics, subscribeP
 import { replaceAllTopics, subscribeTopics, topicChanges, topicsReady, type Topic } from '../search/topics';
 import { keptChanges, keptReady, replaceAllKept, subscribeKept } from '../pictures/kept';
 import { markSortBackedUp, replaceAllSort, sortChanges, sortReady, subscribeSort, type Check, type SortRec } from '../sort/store';
+import { AI_CHUNK, aiChanges, aiReady, aiRow, joinAiRows, markAiBackedUp, replaceAllAi, subscribeAi, type AiRow } from '../ai/store';
+import { aiHooks } from '../ai/run';
 
 export const BACKUP_FOLDER = 'Photo Organizer backup';
 type Dir = FileSystemDirectoryHandle;
 
-export interface Manifest { app: 'Photo Organizer'; v: 1; savedAt: string; photos: number; faces: number; people: number; named: number; pictures?: number; sorted?: number; fixes?: number; /** photos read again with the stronger face AI so far */ next?: number }
+export interface Manifest { app: 'Photo Organizer'; v: 1; savedAt: string; photos: number; faces: number; people: number; named: number; pictures?: number; sorted?: number; fixes?: number; /** photos read again with the stronger face AI so far */ next?: number; /** photos Gemma 4 answered about (or couldn't read) */ ai?: number }
 export interface BackupStatus {
   supported: boolean;
   folder?: string; // name of the backup folder's parent, as the user picked it
@@ -181,9 +187,9 @@ function driveStore(folderId: string, account: string): Store {
     ok: async () => hasToken(),
   };
 }
-type Kind = 'faces' | 'pictures' | 'sort' | 'newfaces';
+type Kind = 'faces' | 'pictures' | 'sort' | 'newfaces' | 'gemma';
 const chunkName = (n: number, kind: Kind = 'faces') => `${kind}-${String(n).padStart(4, '0')}.json`;
-const chunkNo = (name: string, kind: Kind = 'faces') => { const m = name.match(/^(faces|pictures|sort|newfaces)-(\d+)\.json$/); return m && m[1] === kind ? +m[2] : undefined; };
+const chunkNo = (name: string, kind: Kind = 'faces') => { const m = name.match(/^(faces|pictures|sort|newfaces|gemma)-(\d+)\.json$/); return m && m[1] === kind ? +m[2] : undefined; };
 const chunks = (files: string[], kind: Kind) => files.map((n) => chunkNo(n, kind)).filter((n): n is number => n != null);
 async function hasBackup(dir: Store): Promise<Manifest | undefined> {
   try { return await dir.read<Manifest>('backup.json'); } catch (e) { if ((e as Error).message === NEEDS_SIGN_IN) throw e; return undefined; }
@@ -230,6 +236,7 @@ let seenPics = 0;
 let seenTopics = 0;
 let seenKept = 0;
 let seenSort = { n: 0, edits: 0 };
+let seenAi = 0;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let due = 0;
 let wasRunning = false;
@@ -256,15 +263,18 @@ export async function startBackup(library: Library, demo: boolean) {
   hooks.beforeSwitch = keepOldFaces;
   subscribe(() => {
     if (changes.edits !== seen.edits) soon(15_000); // names and joins: saved within seconds
-    else if (changes.faces !== seen.faces || changes.resets !== seen.resets) soon(300_000); // while finding faces: every 5 minutes
+    else if (changes.faces !== seen.faces || changes.resets !== seen.resets) soon(120_000); // while finding faces: every 2 minutes
   });
-  subscribePictures(() => { if (picChanges.n !== seenPics) soon(300_000); }); // while comparing pictures: every 5 minutes
+  subscribePictures(() => { if (picChanges.n !== seenPics) soon(120_000); }); // while comparing pictures: every 2 minutes
   subscribeTopics(() => { if (topicChanges.n !== seenTopics) soon(15_000); }); // a search finished or a topic changed
   subscribeKept(() => { if (keptChanges.n !== seenKept) soon(15_000); }); // a duplicate set kept, or shown again
   subscribeSort(() => {
     if (sortChanges.edits !== seenSort.edits) soon(15_000); // fixes and checks: saved within seconds
-    else if (sortChanges.n !== seenSort.n) soon(300_000); // while sorting: every 5 minutes
+    else if (sortChanges.n !== seenSort.n) soon(120_000); // while sorting: every 2 minutes
   });
+  // Gemma 4: each answer reaches the backup within seconds (only its own small file, see saveAi).
+  subscribeAi(() => { if (aiChanges.n !== seenAi) aiSoon(); });
+  aiHooks.blocked = () => !!status.newer;
   // Finding faces or comparing pictures stopped or finished: save what it found.
   setInterval(async () => {
     if (!dir) return;
@@ -313,6 +323,64 @@ async function check() {
   const haveSort = new Set(chunks(files, 'sort'));
   const lostSort = [...ss.recs.values()].filter((r) => r.b != null && !haveSort.has(r.b)).map((r) => r.id);
   if (lostSort.length) { await markSortBackedUp(lostSort, undefined); soon(2_000); }
+  const as = await aiReady();
+  const haveAi = new Set(chunks(files, 'gemma'));
+  const lostAi = [...as.recs.values()].filter((r) => r.b != null && !haveAi.has(r.b)).map((r) => r.id);
+  if (lostAi.length) { await markAiBackedUp(lostAi, undefined); soon(2_000); }
+}
+
+/**
+ * Gemma 4's answers not in a sealed file yet: every full 200 go into a new file (never changed after), the rest into
+ * gemma-open.json, which is rewritten. Returns how many photos the backup then has answers for.
+ */
+async function writeAi(d: Store, files: string[]): Promise<number> {
+  const as = await aiReady();
+  let n = Math.max(0, ...chunks(files, 'gemma')) + 1;
+  let open = [...as.recs.values()].filter((r) => r.b == null);
+  while (open.length >= AI_CHUNK) {
+    const part = open.slice(0, AI_CHUNK);
+    await d.write(chunkName(n, 'gemma'), part.map(aiRow));
+    await markAiBackedUp(part.map((r) => r.id), n);
+    n++; open = open.slice(AI_CHUNK);
+  }
+  if (open.length || files.includes('gemma-open.json')) await d.write('gemma-open.json', open.map(aiRow));
+  return as.recs.size;
+}
+
+let aiTimer: ReturnType<typeof setTimeout> | undefined;
+/** A Gemma answer arrived: saves it within 10 seconds (one save for any answers that came meanwhile). */
+function aiSoon(ms = 10_000) {
+  if (!dir || aiTimer) return;
+  if (!status.unsaved) { status.unsaved = true; tell(); }
+  aiTimer = setTimeout(() => { aiTimer = undefined; saveAi().catch(() => {}); }, ms);
+}
+/**
+ * The quick save for Gemma's answers: only gemma files and backup.json (the rest waits for the normal save), so it
+ * can run after every photo. Like every save, it never writes over newer work from another computer.
+ */
+async function saveAi(): Promise<void> {
+  if (!dir || !lib || status.newer) return;
+  if (status.saving) { aiSoon(); return; }
+  if (!status.saved) { soon(2_000); return; } // no backup yet: the normal save makes it, Gemma's answers with it
+  if (!(await dir.ok(false))) { if (status.where === 'drive') status.needsSignIn = true; else status.needsPermission = true; tell(); return; }
+  status.saving = true; status.error = undefined; tell();
+  const before = aiChanges.n;
+  try {
+    const m0 = await hasBackup(dir);
+    if (await newerThanMine(m0)) return;
+    const ai = await writeAi(dir, await dir.names());
+    const m: Manifest = { ...(m0 ?? status.saved), savedAt: new Date().toISOString(), ai };
+    await dir.write('backup.json', m);
+    seenAi = before;
+    status.saved = m; status.savedAt = m.savedAt; setKnown(m.savedAt);
+    status.unsaved = !!timer || aiChanges.n !== seenAi;
+  } catch (e) {
+    if ((e as Error).message === NEEDS_SIGN_IN) { status.needsSignIn = true; status.unsaved = true; return; }
+    status.error = `The backup couldn't be saved: ${(e as Error).message}`;
+    status.unsaved = true;
+  } finally {
+    status.saving = false; tell();
+  }
 }
 
 /**
@@ -347,6 +415,7 @@ export async function save(force = false): Promise<void> {
   const topicsBefore = topicChanges.n;
   const keptBefore = keptChanges.n;
   const sortBefore = { ...sortChanges };
+  const aiBefore = aiChanges.n;
   const libWasDirty = libDirty; libDirty = false;
   try {
     const st = await ready();
@@ -396,6 +465,8 @@ export async function save(force = false): Promise<void> {
       await markSortBackedUp(part.map((r) => r.id), nextSort);
       nextSort++;
     }
+    // 1c2. What Gemma 4 said about each photo.
+    const aiCount = await writeAi(dir, files);
     // 1d. Your Clean-up fixes and checks (never replaced by an empty list unless you cleared them here).
     if (sortChanges.edits !== seenSort.edits || !files.includes('cleanup.json') || force) {
       if (ss.fixes.size || ss.checks.size || !(status.saved?.fixes)) {
@@ -451,7 +522,7 @@ export async function save(force = false): Promise<void> {
         smallerOk = false; status.shrunk = undefined;
       }
     }
-    const m: Manifest = { app: 'Photo Organizer', v: 1, savedAt: new Date().toISOString(), photos, faces: st.faces.size, people: st.people.size, named: [...st.people.values()].filter((p) => p.name).length, pictures: ps.recs.size, sorted: ss.recs.size, fixes: ss.fixes.size, ...(st.next.scanned.size ? { next: st.next.scanned.size } : {}) };
+    const m: Manifest = { app: 'Photo Organizer', v: 1, savedAt: new Date().toISOString(), photos, faces: st.faces.size, people: st.people.size, named: [...st.people.values()].filter((p) => p.name).length, pictures: ps.recs.size, sorted: ss.recs.size, fixes: ss.fixes.size, ...(st.next.scanned.size ? { next: st.next.scanned.size } : {}), ...(aiCount ? { ai: aiCount } : {}) };
     await dir.write('backup.json', m);
     // Face files no face points to any more (after "Start over", or replaced by newer files) are removed last.
     const used = new Set([...st.faces.values()].map((f) => f.b));
@@ -462,13 +533,16 @@ export async function save(force = false): Promise<void> {
     for (const n of files) { const c = chunkNo(n, 'pictures'); if (c != null && !usedPics.has(c)) await dir.remove(n).catch(() => {}); }
     const usedSort = new Set([...ss.recs.values()].map((r) => r.b));
     for (const n of files) { const c = chunkNo(n, 'sort'); if (c != null && !usedSort.has(c)) await dir.remove(n).catch(() => {}); }
+    const usedAi = new Set([...(await aiReady()).recs.values()].map((r) => r.b));
+    for (const n of files) { const c = chunkNo(n, 'gemma'); if (c != null && !usedAi.has(c)) await dir.remove(n).catch(() => {}); }
     seen = before;
+    seenAi = aiBefore;
     seenPics = picsBefore;
     seenTopics = topicsBefore;
     seenKept = keptBefore;
     seenSort = sortBefore;
     status.saved = m; status.savedAt = m.savedAt; setKnown(m.savedAt);
-    status.unsaved = changes.edits !== seen.edits || changes.faces !== seen.faces || picChanges.n !== seenPics || topicChanges.n !== seenTopics || keptChanges.n !== seenKept || sortChanges.n !== seenSort.n || sortChanges.edits !== seenSort.edits || libDirty;
+    status.unsaved = changes.edits !== seen.edits || changes.faces !== seen.faces || picChanges.n !== seenPics || topicChanges.n !== seenTopics || keptChanges.n !== seenKept || sortChanges.n !== seenSort.n || sortChanges.edits !== seenSort.edits || aiChanges.n !== seenAi || libDirty;
   } catch (e) {
     libDirty ||= libWasDirty;
     if ((e as Error).message === NEEDS_SIGN_IN) { status.needsSignIn = true; status.unsaved = true; return; }
@@ -489,8 +563,9 @@ async function mine() {
   const st = await ready();
   const ps = await picturesReady();
   const ss = await sortReady();
+  const as = await aiReady();
   return {
-    st, ps, ss,
+    st, ps, ss, as, ai: as.recs.size,
     faces: st.faces.size, people: st.people.size, named: [...st.people.values()].filter((p) => p.name).length,
     photos: (await lib?.load())?.items.length ?? 0, pictures: ps.recs.size, sorted: ss.recs.size, fixes: ss.fixes.size, next: st.next.scanned.size,
   };
@@ -499,11 +574,11 @@ type Mine = Awaited<ReturnType<typeof mine>>;
 /** The backup has something this browser doesn't (more faces, names, photos read again with the stronger face AI…). */
 const backupAhead = (m: Manifest, b: Mine) =>
   m.faces > b.faces || m.people > b.people || m.named > b.named || m.photos > b.photos || (m.pictures ?? 0) > b.pictures
-  || (m.sorted ?? 0) > b.sorted || (m.fixes ?? 0) > b.fixes || (m.next ?? 0) > b.next;
+  || (m.sorted ?? 0) > b.sorted || (m.fixes ?? 0) > b.fixes || (m.next ?? 0) > b.next || (m.ai ?? 0) > b.ai;
 /** This browser has something the backup doesn't. */
 const browserAhead = (m: Manifest, b: Mine) =>
   b.faces > m.faces || b.people > m.people || b.named > m.named || b.photos > m.photos || b.pictures > (m.pictures ?? 0)
-  || b.sorted > (m.sorted ?? 0) || b.fixes > (m.fixes ?? 0) || b.next > (m.next ?? 0);
+  || b.sorted > (m.sorted ?? 0) || b.fixes > (m.fixes ?? 0) || b.next > (m.next ?? 0) || b.ai > (m.ai ?? 0);
 
 /**
  * True (and saving stops, with "load the newer backup" offered) when the backup was saved by another computer since
@@ -535,6 +610,7 @@ async function useStore(target: Store, existing: Manifest | undefined, b: Mine) 
   await markNextBackedUp([...b.st.next.faces.keys()], undefined);
   await markPicsBackedUp([...b.ps.recs.keys()], undefined);
   await markSortBackedUp([...b.ss.recs.keys()], undefined);
+  await markAiBackedUp([...b.as.recs.keys()], undefined);
   await save(true);
 }
 
@@ -591,7 +667,7 @@ export async function connectDrive(): Promise<DriveResult> {
     return { done: 'saving', account };
   }
   if (!existing || !backupAhead(existing, b)) { await useStore(target, existing, b); return { done: 'saving', account }; }
-  const empty = b.photos === 0 && b.faces === 0 && b.pictures === 0 && b.sorted === 0;
+  const empty = b.photos === 0 && b.faces === 0 && b.pictures === 0 && b.sorted === 0 && b.ai === 0;
   if (empty || !browserAhead(existing, b)) { await restoreFrom(target); return { done: 'restored', account }; }
   const keepMine = async () => {
     // Nothing is lost: the backup as it is now is first copied into a folder of its own, then this browser's is saved.
@@ -645,12 +721,17 @@ async function restoreFrom(target: Store) {
   for (const n of chunks(all, 'sort').sort((a, b) => a - b)) {
     for (const w of await readJson<SortRow[]>(target, chunkName(n, 'sort'))) sorted.push(fromSortRow(w, n));
   }
+  const aiSealed: { n: number; rows: AiRow[] }[] = [];
+  for (const n of chunks(all, 'gemma').sort((a, b) => a - b)) aiSealed.push({ n, rows: await readJson<AiRow[]>(target, chunkName(n, 'gemma')) });
+  const aiOpen = all.includes('gemma-open.json') ? await opt(readJson<AiRow[]>(target, 'gemma-open.json')) : undefined;
+  const aiRecs = joinAiRows(aiSealed, aiOpen);
   const cleanup = await opt(readJson<CleanupFile>(target, 'cleanup.json'));
   const kept = await opt(readJson<{ sets: string[][] }>(target, 'kept.json'));
   if (library) await lib.replaceAll(library);
   if (pics.length) await replaceAllPics(pics);
   if (topics?.topics?.length) await replaceAllTopics(topics.topics);
   if (kept?.sets?.length) await replaceAllKept(kept.sets);
+  if (aiRecs.length) await replaceAllAi(aiRecs);
   if (sorted.length || cleanup?.fixes?.length) await replaceAllSort(sorted, cleanup?.fixes ?? [], cleanup?.checks ?? []);
   if (pf) {
     const people: Person[] = pf.people.map((p) => ({ id: p.id, name: p.name, n: p.n, cover: p.cover, sum: unf32(p.s), ...(p.x != null ? { stranger: p.x === 1 } : {}), ...(p.no?.length ? { no: p.no } : {}) }));
@@ -665,6 +746,7 @@ async function restoreFrom(target: Store) {
   seenTopics = topicChanges.n;
   seenKept = keptChanges.n;
   seenSort = { ...sortChanges };
+  seenAi = aiChanges.n;
   status.saved = await hasBackup(target); status.savedAt = status.saved?.savedAt; status.unsaved = false;
   setKnown(status.savedAt);
   tell();

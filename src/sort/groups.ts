@@ -218,7 +218,8 @@ export function choose(probs: ArrayLike<number>, camera: boolean): { g: number; 
   return { g: Math.max(0, best), p: sum && best >= 0 ? probs[best] / sum : 0 };
 }
 
-export type Why = 'ai' | 'name' | 'face' | 'you' | 'unsure' | 'mixed';
+/** 'gemma': Gemma 4, the free AI on this PC, named the group (see ai/store.ts). */
+export type Why = 'ai' | 'name' | 'face' | 'you' | 'unsure' | 'mixed' | 'gemma';
 /** `guess`: for 'unsure' and 'mixed', the junk group the AI leaned to. */
 export interface Placed { g: number; p: number; why: Why; guess?: number }
 

@@ -25,7 +25,19 @@ export interface ReadOptions {
 const FATAL = [NO_HELPER, NOT_SIGNED_IN, RELOAD];
 let busy = false;
 let stopFlag = false;
-export function stopReading() { stopFlag = true; }
+/**
+ * Set while a read should be going ('compare' or 'sort'): when the app opens and finds it (the PC restarted, the tab
+ * closed), the read carries on by itself from the first photo not read yet. Pause clears it.
+ */
+const RESUME = 'po.resume.read';
+const resumeLead = (): Lead | undefined => { try { const v = localStorage.getItem(RESUME); return v === 'compare' || v === 'sort' ? v : undefined; } catch { return undefined; } };
+const setResume = (lead?: Lead) => { try { if (lead) localStorage.setItem(RESUME, lead); else localStorage.removeItem(RESUME); } catch { /* only the auto carry-on is lost */ } };
+export function stopReading() { stopFlag = true; setResume(); }
+/** When the app opens: carries on a read that was going when the PC or the tab stopped. */
+export function resumeReadIfWanted(items: Item[]) {
+  const lead = resumeLead();
+  if (lead && items.length && !busy) readPhotos(items, lead);
+}
 
 /**
  * Looks at every photo the leading page hasn't seen yet. Safe to stop and start again. When the Google sign-in runs
@@ -34,6 +46,7 @@ export function stopReading() { stopFlag = true; }
 export async function readPhotos(items: Item[], lead: Lead, o: ReadOptions = {}) {
   if (busy) return;
   busy = true; stopFlag = false;
+  if (!o.alone) setResume(lead);
   const run: ReadRun = { running: true, done: 0, total: 0, step: 'model' };
   let last = 0;
   const tell = (now = false) => {
@@ -111,6 +124,8 @@ export async function readPhotos(items: Item[], lead: Lead, o: ReadOptions = {})
     await Promise.all(running);
     if (failed) throw failed;
     if (signInLost) run.error = NEEDS_SIGN_IN;
+    // Nothing left anywhere (folders not open in this visit count as left): nothing to carry on next time.
+    else if (!o.alone && !stopFlag && !items.some(leads)) setResume();
   } catch (e) {
     run.error = (e as Error).message || String(e);
   } finally {
