@@ -10,6 +10,16 @@ import { viaWhatsApp, whatsAppName } from '../lib/model';
 import { ready as facesReady } from '../faces/people';
 import { AI_DIM, AI_DTYPE, AI_MODEL, AI_REVISION, FP_VERSION, GROUP_BY_ID, GROUPS, LEARN, makeBank, place, OLD_AI_MODEL, promptList, PROMPTS_VERSION, scoreAll, unitOf, type Bank, type Examples, type Placed } from './groups';
 import { keepSigns, makeTagBank, tagAll, TAGS_VERSION, tagSentences, type TagBank } from './tags';
+import { aiReady, answered, cleanupGroupOf, type AiRec } from '../ai/store';
+
+/**
+ * Gemma 4's group for a photo, when Gemma answered about it: it comes before the SigLIP 2 guess (your fix and the file
+ * name still come first). Gemma counts people itself, so the face rule doesn't move its photos.
+ */
+export function gemmaPlaced(it: Item, r: AiRec | undefined, o: { fix?: string; whatsapp: boolean }): Placed | undefined {
+  if (o.fix != null || o.whatsapp || it.kind === 'screenshot' || !answered(r)) return undefined;
+  return { g: cleanupGroupOf(r.g), p: 1, why: 'gemma' };
+}
 
 /**
  * What the app keeps about one photo. `x` = the picture couldn't be read; `b` = which backup file holds it; `v` = which
@@ -234,7 +244,9 @@ export async function sortSession(onModel?: (loaded: number, total: number) => v
   await getBank();
   const d = await db();
   let pending: SortRec[] = [];
+  let flushedAt = Date.now();
   const flush = async () => {
+    flushedAt = Date.now();
     if (!pending.length) return;
     const batch = pending; pending = [];
     const tx = d.transaction('recs', 'readwrite');
@@ -254,7 +266,8 @@ export async function sortSession(onModel?: (loaded: number, total: number) => v
       if (it.local) rec.m = it.mtime;
       state.recs.set(it.id, rec);
       pending.push(rec);
-      if (pending.length >= 50) await flush();
+      // Kept every 50 photos or every 5 seconds, whichever comes first: a stop loses at most a few seconds of work.
+      if (pending.length >= 50 || Date.now() - flushedAt > 5000) await flush();
     },
     flush,
   };
@@ -288,7 +301,8 @@ export async function placeAll(items: Item[], pathOf: (folderId?: string) => str
     await (await db()).put('kv', [...state.learned], 'learned');
   }
   const withK = items.filter((it) => sortable(it) && fresh(state.recs.get(it.id)));
-  if (!withK.length && !state.fixes.size && !items.some((it) => it.kind === 'screenshot' || viaWhatsApp(it, pathOf))) { state.placed = new Map(); notify(); return; }
+  const gemma = (await aiReady()).recs;
+  if (!withK.length && !state.fixes.size && !gemma.size && !items.some((it) => it.kind === 'screenshot' || viaWhatsApp(it, pathOf))) { state.placed = new Map(); notify(); return; }
   state.scoring = true; notify();
   try {
     const b = withK.length ? await getBank() : null;
@@ -318,6 +332,8 @@ export async function placeAll(items: Item[], pathOf: (folderId?: string) => str
       if (!sortable(it) && !(it.kind === 'video' && viaWhatsApp(it, pathOf))) continue; // WhatsApp videos join the WhatsApp group
       const i = at.get(it.id);
       const fix = state.fixes.get(it.id);
+      const gp = gemmaPlaced(it, gemma.get(it.id), { fix, whatsapp: !!viaWhatsApp(it, pathOf) });
+      if (gp) { placed.set(it.id, gp); continue; }
       const G = GROUPS.length;
       const r = place(i != null ? { g: ai.g[i], p: ai.p[i], probs: ai.probs.subarray(i * G, (i + 1) * G) } : undefined,
         { fix: fix != null ? GROUP_BY_ID.get(fix) : undefined, whatsapp: !!viaWhatsApp(it, pathOf), screenshot: it.kind === 'screenshot', face: faces.has(it.id), camera: !!it.camera || it.lat != null, keepSign: i != null && keepSigns(ai.tags[i]).length > 0 });
@@ -344,6 +360,7 @@ export async function knownAbout(it: Item, pathOf: (folderId?: string) => string
   const k = fresh(rec) ? rec.k : undefined;
   let placed = state.placed.get(it.id), tags = state.tags.get(it.id);
   if (tags == null) tags = k ? tagAll(k, 1, await getTagBank())[0] : 0;
+  if (!placed) placed = gemmaPlaced(it, (await aiReady()).recs.get(it.id), { fix: state.fixes.get(it.id), whatsapp: !!viaWhatsApp(it, pathOf) });
   if (!placed && (sortable(it) || (it.kind === 'video' && viaWhatsApp(it, pathOf)))) {
     const fix = state.fixes.get(it.id);
     const ex = k ? learnedExamples() : undefined;

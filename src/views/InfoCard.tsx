@@ -10,12 +10,15 @@ import { sharpestOf } from '../read/plan';
 import { GROUPS, SIDES, type Placed } from '../sort/groups';
 import { fresh, knownAbout, sortable, useSort } from '../sort/store';
 import { keepSigns, tagsIn } from '../sort/tags';
+import { answered, useAi } from '../ai/store';
+import { GROUP_INFO } from '../ai/ollama';
 
-const WHY: Record<Placed['why'], string> = { ai: '', name: 'from the file name', face: 'a face was found', you: 'you put it here', unsure: 'the AI was not sure enough to call it junk', mixed: '' };
+const WHY: Record<Placed['why'], string> = { ai: '', name: 'from the file name', face: 'a face was found', you: 'you put it here', unsure: 'the AI was not sure enough to call it junk', mixed: '', gemma: 'Gemma 4 (the free AI on this PC) chose it' };
 const alikeMin = () => { try { return (Number(localStorage.getItem('po.alike')) || 90) / 100; } catch { return 0.9; } };
 
 export function InfoCard({ it, pathOf, exact, similar }: { it: Item; pathOf: (id?: string) => string; exact: Item[][]; similar: Similar }) {
   const sort = useSort();
+  const gemma = useAi().recs.get(it.id);
   const pics = usePictures();
   const [known, setKnown] = useState<{ id: string; placed?: Placed; tags: number } | null>(null);
   const [names, setNames] = useState<{ id: string; names: string[] } | null>(null);
@@ -67,6 +70,12 @@ export function InfoCard({ it, pathOf, exact, similar }: { it: Item; pathOf: (id
       : WHY[pl.why];
     rows.push(['Group', <>{GROUPS[pl.g].name}{side && side.name !== GROUPS[pl.g].name && <span className="dim"> · {side.name}</span>}<br /><span className="dim">{note}</span></>]);
   }
+  if (answered(gemma)) {
+    rows.push(['Gemma 4 says', <>{gemma.d || GROUP_INFO[gemma.g].name}{gemma.d && <><br /><span className="dim">{GROUP_INFO[gemma.g].name}</span></>}</>]);
+    if (gemma.s?.length) rows.push(['It sees', <span className="tagrow">{gemma.s.map((s, i) => <span className="tag" key={i}>{s}</span>)}</span>]);
+    if (gemma.t) rows.push(['Text read', <span className="mono">{gemma.t}</span>]);
+    if (gemma.p) rows.push(['People counted', String(gemma.p)]);
+  }
   if (tags.length) rows.push(['In the photo', <span className="tagrow">{tags.map((t) => <span className="tag" key={t.id}>{t.name}</span>)}</span>]);
   if (who.length) rows.push(['People', who.join(', ')]);
   if (from) rows.push(['From', from]);
@@ -82,7 +91,7 @@ export function InfoCard({ it, pathOf, exact, similar }: { it: Item; pathOf: (id
     <section className="infocard" aria-label="What the app knows about this photo">
       <h3>What the app knows</h3>
       {rows.length > 0 && <dl>{rows.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>}
-      {sortable(it) && it.kind !== 'screenshot' && !read && <p className="dim">The AI hasn’t looked at this photo yet. Clean up or Duplicates reads it.</p>}
+      {sortable(it) && it.kind !== 'screenshot' && !read && !answered(gemma) && <p className="dim">The AI hasn’t looked at this photo yet. Clean up or Duplicates reads it.</p>}
       {read && !compared && <p className="dim">Not compared with the others yet.</p>}
     </section>
   );

@@ -24,6 +24,8 @@ import { Search } from './views/Search';
 import { CleanUp, MoveToGroup } from './views/CleanUp';
 import { topicsByItem, useTopics } from './search/topics';
 import { TryAI } from './views/TryAI';
+import { resumeAiIfWanted } from './ai/run';
+import { resumeReadIfWanted } from './read/reader';
 
 type View = 'photos' | 'search' | 'places' | 'people' | 'folders' | 'duplicates' | 'cleanup' | 'ai' | 'setup';
 const DEMO = new URLSearchParams(location.search).has('demo');
@@ -73,6 +75,16 @@ export default function App() {
       startBackup(lib, DEMO).catch(() => {});
     })().catch((e) => { setError(String(e?.message ?? e)); setLoaded(true); });
   }, []);
+
+  // A read or a Gemma 4 run that was going when the PC or the tab stopped carries on by itself, from the first photo
+  // without a result.
+  const resumed = useRef(false);
+  useEffect(() => {
+    if (!loaded || DEMO || resumed.current || !items.length) return;
+    resumed.current = true;
+    resumeReadIfWanted(items);
+    resumeAiIfWanted(items);
+  }, [loaded, items]);
 
   const fx = useMemo(() => folderIndex(folders), [folders]);
   const byId = useMemo(() => new Map(items.map((x) => [x.id, x])), [items]);

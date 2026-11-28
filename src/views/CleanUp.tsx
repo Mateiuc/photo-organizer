@@ -12,6 +12,9 @@ import { sortPhotos } from '../read/reader';
 import { ReadProgress } from './ReadProgress';
 import { Thumb } from './Grid';
 import { keepSigns, TAGS } from '../sort/tags';
+import { GemmaRun } from './GemmaRun';
+import { answered, useAi } from '../ai/store';
+import { useAiRun } from '../ai/run';
 
 const sideOf = (g: number) => GROUPS[g].side;
 const pct = (a: number, b: number) => (b ? Math.round((100 * a) / b) : 0);
@@ -28,7 +31,7 @@ function GroupSelect({ it, value, onPick }: { it: Item; value: number; onPick: (
   );
 }
 
-const WHY = { ai: '', name: 'file name', face: 'face', you: 'you', unsure: 'not sure', mixed: 'mixed' } as const;
+const WHY = { ai: '', name: 'file name', face: 'face', you: 'you', unsure: 'not sure', mixed: 'mixed', gemma: 'Gemma 4' } as const;
 
 /** One photo: its picture, how sure the AI is, and the group (change it to fix a mistake). */
 function CleanTile({ it, g, p, why, guess, tags, onOpen, check, selectable }: { it: Item; g: number; p: number; why: keyof typeof WHY; guess?: number; tags?: number; onOpen: () => void; check?: { answered?: boolean; ok?: boolean }; selectable?: boolean }) {
@@ -39,7 +42,7 @@ function CleanTile({ it, g, p, why, guess, tags, onOpen, check, selectable }: { 
   return (
     <div className={`ctile${why === 'you' ? ' fixed' : ''}${check?.answered ? (check.ok ? ' right' : ' wrong') : ''}`}>
       <Thumb item={it} onOpen={onOpen} selectable={selectable} />
-      <span className="sure" title={title}>{why === 'you' ? 'you' : `${Math.round(p * 100)}%`}{WHY[why] && why !== 'you' ? ` · ${WHY[why]}` : ''}</span>
+      <span className="sure" title={title}>{why === 'you' ? 'you' : why === 'gemma' ? WHY.gemma : `${Math.round(p * 100)}%`}{WHY[why] && why !== 'you' && why !== 'gemma' ? ` · ${WHY[why]}` : ''}</span>
       <div className="cbar">
         {check && !check.answered && <button className="ok" aria-label={`${it.name} is right`} title="Right group" onClick={() => checkPhoto(it.id, GROUPS[g].id, GROUPS[g].id)}>✓ Right</button>}
         <GroupSelect it={it} value={g} onPick={(ng) => (check && !check.answered ? checkPhoto(it.id, GROUPS[g].id, ng) : fixGroup(it.id, ng))} />
@@ -116,6 +119,11 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
   const unreadable = useMemo(() => photos.filter((it) => st.recs.get(it.id)?.x).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
   const sortedN = useMemo(() => photos.filter((it) => fresh(st.recs.get(it.id))).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
   const r = st.run;
+  // Gemma 4's answers so far (counted in steps of 50 while it runs, so the groups are worked out again now and then).
+  const ai = useAi();
+  const aiRun = useAiRun();
+  const aiN = useMemo(() => { let n = 0; for (const x of ai.recs.values()) if (answered(x)) n++; return n; }, [ai.v]); // eslint-disable-line react-hooks/exhaustive-deps
+  const aiStep = aiRun.running ? Math.floor(aiN / 50) : aiN;
   // Drive photos need the Google sign-in: ask for it on the click (a sign-in window is only allowed right after one).
   const [signErr, setSignErr] = useState('');
   const sort = async (signInFirst: boolean) => {
@@ -131,11 +139,11 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
   const placedFor = useRef('');
   useEffect(() => {
     if (!st.loaded || r.running || st.scoring) return;
-    const key = `${all.length}:${sortedN}`;
+    const key = `${all.length}:${sortedN}:${aiStep}`;
     if (placedFor.current === key) return;
     placedFor.current = key;
     placeAll(all, pathOf);
-  }, [st.loaded, r.running, st.scoring, all, sortedN, pathOf]);
+  }, [st.loaded, r.running, st.scoring, all, sortedN, aiStep, pathOf]);
 
   const byId = useMemo(() => new Map(items.map((x) => [x.id, x])), [items]);
   const counts = useMemo(() => {
@@ -196,6 +204,7 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
 
   return (
     <div className="stack" style={{ maxWidth: 'none' }}>
+      <GemmaRun all={all} />
       <div className="panel">
         <p className="muted" style={{ margin: 0 }}>
           The app sorts your photos into groups with an AI that understands pictures and words together (SigLIP 2, from Google). It runs on this computer: no photo is sent anywhere.

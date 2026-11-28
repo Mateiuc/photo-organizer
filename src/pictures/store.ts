@@ -155,7 +155,9 @@ export async function picturesSession(): Promise<PicSession> {
   const model = await embedder();
   const d = await db();
   let pending: PicRec[] = [];
+  let flushedAt = Date.now();
   const flush = async () => {
+    flushedAt = Date.now();
     if (!pending.length) return;
     const batch = pending; pending = [];
     const tx = d.transaction('pics', 'readwrite');
@@ -174,7 +176,8 @@ export async function picturesSession(): Promise<PicSession> {
       if (it.local) rec.m = it.mtime;
       state.recs.set(it.id, rec);
       pending.push(rec);
-      if (pending.length >= 50) await flush();
+      // Kept every 50 photos or every 5 seconds, whichever comes first: a stop loses at most a few seconds of work.
+      if (pending.length >= 50 || Date.now() - flushedAt > 5000) await flush();
     },
     flush,
   };
