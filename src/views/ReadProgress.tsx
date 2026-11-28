@@ -13,7 +13,7 @@ export function ReadProgress({ run: r, more }: { run: ReadRun; more?: string }) 
         <>
           <div className="stats"><div><b>{r.done.toLocaleString()}</b><span>of {r.total.toLocaleString()} photos read</span></div></div>
           <div className="progress"><i style={{ width: `${r.total ? (100 * r.done) / r.total : 0}%` }} /></div>
-          <div className="muted">Looking at “{r.current ?? '…'}”{rate ? ` · ${mins((r.total - r.done) / rate)} left` : ''}. Each photo is read once: compared for Duplicates and sorted for Clean up from the same look. You can keep using the app, or pause and carry on later.{more ? ` ${more}` : ''}</div>
+          <div className="muted">Looking at “{r.current ?? '…'}”{rate ? ` · ${mins((r.total - r.done) / rate)} left` : ''}. Each photo is read once: compared for Duplicates and sorted for Junk from the same look. You can keep using the app, or pause and carry on later.{more ? ` ${more}` : ''}</div>
         </>
       )}
       {r.note && <div className="muted">{r.note}</div>}

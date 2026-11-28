@@ -30,6 +30,8 @@ button { font: inherit; color: inherit; }
 .nav.on { background: rgba(255,255,255,.12); color: var(--rail-on); font-weight: 600; }
 .nav span { font: 11px var(--f-mono); opacity: .7; }
 .rail .grow { flex: 1; }
+.navhead { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .08em; color: var(--rail-ink); opacity: .6; padding: 14px 10px 4px; }
+.scan h3 { margin: 0; }
 .rail .who { font-size: 12px; padding: 8px 10px; opacity: .8; }
 
 .main { display: grid; grid-template-rows: auto 1fr; min-width: 0; min-height: 0; }
@@ -115,7 +117,7 @@ input[type=text], input[type=date], input[type=number], select { font: inherit; 
 @media (max-width: 760px) {
   .shell { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }
   .rail { order: 2; flex-direction: row; overflow-x: auto; padding: 6px max(8px, env(safe-area-inset-left, 0px)) calc(env(safe-area-inset-bottom, 0px) + 6px); gap: 4px; }
-  .brand, .rail .grow, .rail .who { display: none; }
+  .brand, .rail .grow, .rail .who, .navhead { display: none; }
   .nav { flex-direction: column; font-size: 12px; padding: 6px 10px; white-space: nowrap; }
   .grid { grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 3px; }
   .viewer { grid-template-columns: 1fr; grid-template-rows: 1fr auto; }

@@ -12,8 +12,7 @@ import { sortPhotos } from '../read/reader';
 import { ReadProgress } from './ReadProgress';
 import { Thumb } from './Grid';
 import { keepSigns, TAGS } from '../sort/tags';
-import { GemmaRun } from './GemmaRun';
-import { answered, useAi } from '../ai/store';
+import { answered, needsAi, useAi } from '../ai/store';
 import { useAiRun } from '../ai/run';
 
 const sideOf = (g: number) => GROUPS[g].side;
@@ -110,7 +109,8 @@ export function MoveToGroup({ ids }: { ids: string[] }) {
   );
 }
 
-export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: Item[]; onOpen: (list: Item[], i: number) => void; pathOf: (folderId?: string) => string }) {
+/** On Scan: start, pause and progress of the SigLIP 2 sort (the one read, which also compares for Duplicates). */
+export function SortPanel({ all }: { all: Item[] }) {
   const st = useSort();
   const photos = useMemo(() => all.filter(sortable), [all]);
   const todo = useMemo(() => photos.filter((it) => needsSort(it, st.recs.get(it.id))), [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -119,11 +119,6 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
   const unreadable = useMemo(() => photos.filter((it) => st.recs.get(it.id)?.x).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
   const sortedN = useMemo(() => photos.filter((it) => fresh(st.recs.get(it.id))).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
   const r = st.run;
-  // Gemma 4's answers so far (counted in steps of 50 while it runs, so the groups are worked out again now and then).
-  const ai = useAi();
-  const aiRun = useAiRun();
-  const aiN = useMemo(() => { let n = 0; for (const x of ai.recs.values()) if (answered(x)) n++; return n; }, [ai.v]); // eslint-disable-line react-hooks/exhaustive-deps
-  const aiStep = aiRun.running ? Math.floor(aiN / 50) : aiN;
   // Drive photos need the Google sign-in: ask for it on the click (a sign-in window is only allowed right after one).
   const [signErr, setSignErr] = useState('');
   const sort = async (signInFirst: boolean) => {
@@ -133,6 +128,46 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
     }
     sortPhotos(all);
   };
+  return (
+      <div className="panel">
+        <h2 style={{ margin: 0 }}>Sort for Junk (SigLIP 2)</h2>
+        <p className="muted" style={{ margin: 0 }}>
+          The app sorts your photos into groups with an AI that understands pictures and words together (SigLIP 2, from Google). It runs on this computer: no photo is sent anywhere.
+          The AI is downloaded once (about 370 MB) and the browser keeps it. Each photo is read only once: the same look also compares it for Duplicates. Sorting deletes nothing. The groups show on the Junk page.
+        </p>
+        {r.running ? <ReadProgress run={r} /> : (
+          <div className="row">
+            {left > 0 && <button className="btn primary" onClick={() => sort(false)}>{sortedN ? `Sort ${left.toLocaleString()} more photos` : `Sort ${left.toLocaleString()} photos`}</button>}
+            {left > 0 && <span className="muted">{sortedN ? `${sortedN.toLocaleString()} sorted so far.` : 'The photos go in a mixed order, so after a few minutes you can already check the groups. You can pause and carry on later.'}</span>}
+            {left === 0 && <span className="muted">All {photos.length.toLocaleString()} photos are sorted.{st.scoring ? ' Working out the groups…' : ''}</span>}
+            {unreadable > 0 && <span className="muted">{unreadable.toLocaleString()} couldn't be read (often HEIC or RAW). <button className="link" onClick={() => retryUnreadable()}>Try them again</button></span>}
+          </div>
+        )}
+        {r.error && !r.running && (r.error === NEEDS_SIGN_IN
+          ? <div className="notice row" style={{ margin: 0 }}>
+              <span>Your Google sign-in has expired{driveLeft ? `, so ${driveLeft.toLocaleString()} photos from Google Drive are waiting` : ''}. Sign in again to continue.</span>
+              <button className="btn primary" onClick={() => sort(true)}>Sign in again</button>
+            </div>
+          : <p className="notice" style={{ margin: 0 }}>{r.error}</p>)}
+        {signErr && <p className="notice" style={{ margin: 0 }}>{signErr}</p>}
+      </div>
+
+  );
+}
+
+export function CleanUp({ items, all, onOpen, pathOf, onScan }: { items: Item[]; all: Item[]; onOpen: (list: Item[], i: number) => void; pathOf: (folderId?: string) => string; onScan?: () => void }) {
+  const st = useSort();
+  const photos = useMemo(() => all.filter(sortable), [all]);
+  const todo = useMemo(() => photos.filter((it) => needsSort(it, st.recs.get(it.id))), [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
+  const left = todo.length;
+  const sortedN = useMemo(() => photos.filter((it) => fresh(st.recs.get(it.id))).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
+  const r = st.run;
+  // Gemma 4's answers so far (counted in steps of 50 while it runs, so the groups are worked out again now and then).
+  const ai = useAi();
+  const aiRun = useAiRun();
+  const aiN = useMemo(() => { let n = 0; for (const x of ai.recs.values()) if (answered(x)) n++; return n; }, [ai.v]); // eslint-disable-line react-hooks/exhaustive-deps
+  const aiStep = aiRun.running ? Math.floor(aiN / 50) : aiN;
+  const aiLeft = useMemo(() => all.filter((it) => needsAi(it, ai.recs.get(it.id))).length, [all, ai.v]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Groups are worked out when the page opens, when sorting stops, and when you ask it to learn. Only the fixes you
   // asked it to learn from teach the AI, so moving or deleting photos doesn't shift other photos by itself.
@@ -204,29 +239,12 @@ export function CleanUp({ items, all, onOpen, pathOf }: { items: Item[]; all: It
 
   return (
     <div className="stack" style={{ maxWidth: 'none' }}>
-      <GemmaRun all={all} />
-      <div className="panel">
-        <p className="muted" style={{ margin: 0 }}>
-          The app sorts your photos into groups with an AI that understands pictures and words together (SigLIP 2, from Google). It runs on this computer: no photo is sent anywhere.
-          The AI is downloaded once (about 370 MB) and the browser keeps it. Each photo is read only once: the same look also compares it for Duplicates. Sorting deletes nothing. To clean up, open a group, tick its photos and use the bar at the bottom: <b>Move to trash</b> asks you first and can be undone, <b>Move to group</b> puts them in another group.
-        </p>
-        {r.running ? <ReadProgress run={r} /> : (
-          <div className="row">
-            {left > 0 && <button className="btn primary" onClick={() => sort(false)}>{sortedN ? `Sort ${left.toLocaleString()} more photos` : `Sort ${left.toLocaleString()} photos`}</button>}
-            {left > 0 && <span className="muted">{sortedN ? `${sortedN.toLocaleString()} sorted so far.` : 'The photos go in a mixed order, so after a few minutes you can already check the groups. You can pause and carry on later.'}</span>}
-            {left === 0 && <span className="muted">All {photos.length.toLocaleString()} photos are sorted.{st.scoring ? ' Working out the groups…' : ''}</span>}
-            {unreadable > 0 && <span className="muted">{unreadable.toLocaleString()} couldn't be read (often HEIC or RAW). <button className="link" onClick={() => retryUnreadable()}>Try them again</button></span>}
-          </div>
-        )}
-        {r.error && !r.running && (r.error === NEEDS_SIGN_IN
-          ? <div className="notice row" style={{ margin: 0 }}>
-              <span>Your Google sign-in has expired{driveLeft ? `, so ${driveLeft.toLocaleString()} photos from Google Drive are waiting` : ''}. Sign in again to continue.</span>
-              <button className="btn primary" onClick={() => sort(true)}>Sign in again</button>
-            </div>
-          : <p className="notice" style={{ margin: 0 }}>{r.error}</p>)}
-        {signErr && <p className="notice" style={{ margin: 0 }}>{signErr}</p>}
-      </div>
-
+      {(left > 0 || r.running || aiLeft > 0) && (
+        <div className="notice row" style={{ margin: 0 }}>
+          <span>{r.running || aiRun.running ? 'A scan is going: the groups fill up as it goes.' : `${(Math.max(left, aiLeft)).toLocaleString()} photos are not scanned yet, so they are not in a group.`}</span>
+          {onScan && <button className="btn" onClick={onScan}>Open Scan</button>}
+        </div>
+      )}
       {st.placed.size > 0 && (
         <div className="sides">
           {SIDES.map((s) => {
