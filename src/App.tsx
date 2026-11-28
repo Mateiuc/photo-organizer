@@ -18,7 +18,7 @@ import { SelectBar, TrashConfirm, UndoBar, type TrashJob, type UndoState } from 
 import { Setup } from './views/Setup';
 import { Viewer } from './views/Viewer';
 import { allowAgain, startBackup, useBackup } from './lib/backup';
-import { ShrunkNotice, when } from './views/Backup';
+import { BackupNotice, ShrunkNotice, when } from './views/Backup';
 import { useSimilar } from './pictures/groups';
 import { Search } from './views/Search';
 import { CleanUp, MoveToGroup } from './views/CleanUp';
@@ -360,9 +360,9 @@ export default function App() {
         {nav('ai', 'Try the AI')}
         <div className="grow" />
         {nav('setup', 'Choose photos')}
-        {!DEMO && bk.supported && (
-          <button className={`who bk ${!bk.folder || bk.needsPermission || bk.error || bk.shrunk ? 'warn' : ''}`} onClick={() => setView('setup')} title="Backup of your library, faces and names">
-            {!bk.folder ? '⚠ Backup is off' : bk.needsPermission ? '⚠ Backup paused' : bk.shrunk ? '⚠ Backup: waiting for you' : bk.error ? '⚠ Backup failed' : bk.saving ? 'Backup: saving…' : bk.savedAt ? `Backup ✓ ${when(bk.savedAt)}` : 'Backup: not saved yet'}
+        {!DEMO && (
+          <button className={`who bk ${!bk.folder || bk.needsPermission || bk.needsSignIn || bk.newer || bk.error || bk.shrunk ? 'warn' : ''}`} onClick={() => setView('setup')} title="Backup of your library, faces and names">
+            {bk.newer ? '⚠ Backup: newer on another PC' : bk.needsSignIn ? '⚠ Backup: sign in with Google' : !bk.folder ? '⚠ Backup is off' : bk.needsPermission ? '⚠ Backup paused' : bk.shrunk ? '⚠ Backup: waiting for you' : bk.error ? '⚠ Backup failed' : bk.saving ? 'Backup: saving…' : bk.savedAt ? `Backup ✓ ${when(bk.savedAt)}` : 'Backup: not saved yet'}
           </button>
         )}
         <div className="who">{DEMO ? 'Sample photos' : [isLocal ? `Folder: ${meta.localName ?? ''}` : meta.source === 'drive' ? (signedIn ? 'Connected to Drive' : 'Drive (not connected)') : '', gpCount ? 'Google Photos' : ''].filter(Boolean).join(' · ') || 'Not connected'}</div>
@@ -396,6 +396,7 @@ export default function App() {
             </div>
           ) : <div />}
           <main className="content">
+            {view !== 'setup' && <BackupNotice demo={DEMO} />}
             {error && (error === NEEDS_SIGN_IN
               ? <div className="notice row" style={{ marginBottom: 12 }}><span>{error}</span><button className="btn primary" onClick={() => signIn().then(() => { setSignedIn(true); setError(''); }, (e) => setError((e as Error).message))}>Sign in again</button></div>
               : <p className="notice">{error}</p>)}

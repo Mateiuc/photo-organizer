@@ -203,3 +203,96 @@ export async function setTags(id: string, tags: string[]): Promise<void> {
     body: JSON.stringify({ appProperties: { po_tags: tags.join('|').slice(0, 120) } }),
   });
 }
+
+// ---------- the backup folder in your Drive ----------
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+
+/** True while a sign-in is still valid (no popup needed). */
+export const hasToken = () => !!token && token.exp > Date.now() + 60_000;
+
+/** A Drive request with the sign-in, for the backup: throws NEEDS_SIGN_IN when the sign-in has run out. */
+async function authed(url: string, init: RequestInit = {}, retry = 2): Promise<Response> {
+  if (!hasToken()) throw new Error(NEEDS_SIGN_IN);
+  const r = await fetch(url, { ...init, headers: { ...(init.headers ?? {}), Authorization: `Bearer ${token!.value}` } });
+  if (r.status === 401) { token = null; throw new Error(NEEDS_SIGN_IN); }
+  if ((r.status === 429 || r.status >= 500) && retry > 0) {
+    await new Promise((ok) => setTimeout(ok, 1500 * (3 - retry) + Math.random() * 500));
+    return authed(url, init, retry - 1);
+  }
+  if (!r.ok) {
+    let msg = `${r.status}`;
+    try { msg = (await r.json()).error?.message ?? msg; } catch {}
+    throw new Error('Google Drive: ' + msg);
+  }
+  return r;
+}
+
+/** The Google account you're signed in with. */
+export async function whoAmI(): Promise<{ email: string; name?: string }> {
+  const r = await (await authed(`${API}/about?fields=user(emailAddress,displayName)`)).json();
+  return { email: r.user?.emailAddress ?? '', name: r.user?.displayName };
+}
+
+export interface BackupFile { id: string; name: string; mimeType: string; modifiedTime?: string }
+
+/** Everything directly inside a folder (files and folders), newest first. */
+export async function listIn(folderId: string): Promise<BackupFile[]> {
+  const out: BackupFile[] = [];
+  let pageToken: string | undefined;
+  do {
+    const p = new URLSearchParams({ q: `'${folderId}' in parents and trashed = false`, pageSize: '1000', fields: 'nextPageToken,files(id,name,mimeType,modifiedTime)', orderBy: 'modifiedTime desc' });
+    if (pageToken) p.set('pageToken', pageToken);
+    const page = await (await authed(`${API}/files?${p}`)).json();
+    out.push(...page.files);
+    pageToken = page.nextPageToken;
+  } while (pageToken);
+  return out;
+}
+
+/** A folder by name inside another ('root' = My Drive), made if asked and missing. With several, the one changed last. */
+export async function folderIn(parentId: string, name: string, create: boolean): Promise<string | undefined> {
+  const q = `'${parentId}' in parents and name = '${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}' and mimeType = '${FOLDER_MIME}' and trashed = false`;
+  const p = new URLSearchParams({ q, pageSize: '10', fields: 'files(id)', orderBy: 'modifiedTime desc' });
+  const found = (await (await authed(`${API}/files?${p}`)).json()).files?.[0]?.id as string | undefined;
+  if (found || !create) return found;
+  const r = await authed(`${API}/files?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, mimeType: FOLDER_MIME, parents: [parentId] }) });
+  return (await r.json()).id;
+}
+
+/** A file's text. */
+export async function readText(id: string): Promise<string> {
+  return (await authed(`${API}/files/${id}?alt=media`)).text();
+}
+
+/**
+ * Writes a file: replaces file `id`'s contents, or makes a new file `name` in `folderId`. Big files go up in one
+ * resumable upload, so the old contents stay until the new ones are complete. Returns the file's id.
+ */
+export async function writeText(text: string, to: { id?: string; name: string; folderId: string }): Promise<string> {
+  const body = new Blob([text], { type: 'application/json' });
+  if (body.size <= 4_000_000) {
+    if (to.id) return (await (await authed(`${UPLOAD}/files/${to.id}?uploadType=media&fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body })).json()).id;
+    const b = `po${Math.random().toString(36).slice(2)}`;
+    const meta = JSON.stringify({ name: to.name, parents: [to.folderId], mimeType: 'application/json' });
+    const multi = new Blob([`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${b}\r\nContent-Type: application/json\r\n\r\n`, body, `\r\n--${b}--`]);
+    return (await (await authed(`${UPLOAD}/files?uploadType=multipart&fields=id`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary=${b}` }, body: multi })).json()).id;
+  }
+  const start = to.id
+    ? await authed(`${UPLOAD}/files/${to.id}?uploadType=resumable&fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json' }, body: '{}' })
+    : await authed(`${UPLOAD}/files?uploadType=resumable&fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': 'application/json' }, body: JSON.stringify({ name: to.name, parents: [to.folderId], mimeType: 'application/json' }) });
+  const where = start.headers.get('Location');
+  if (!where) throw new Error('Google Drive: the upload could not start.');
+  const r = await fetch(where, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body });
+  if (!r.ok) throw new Error('Google Drive: upload ' + r.status);
+  return (await r.json()).id;
+}
+
+/** Copies a file into another folder. */
+export async function copyInto(id: string, name: string, folderId: string): Promise<void> {
+  await authed(`${API}/files/${id}/copy?fields=id`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name, parents: [folderId] }) });
+}
+
+/** Moves a backup file to the Drive trash (kept there 30 days). */
+export async function trashBackupFile(id: string): Promise<void> {
+  await authed(`${API}/files/${id}?fields=id`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
+}
