@@ -42,7 +42,7 @@ export function GemmaRun({ all }: { all: Item[] }) {
     <div className="panel">
       <h2 style={{ margin: 0 }}>{MODEL_NAME}: the free AI on this PC</h2>
       <p className="muted" style={{ margin: 0 }}>
-        Looks at each photo and puts it in a group (it comes before the SigLIP 2 guess; your own fixes still win). It also writes what it sees, the text it reads and how many people. It runs in Ollama on this computer: no photo is sent anywhere. Set it up on the “Try the AI” page.
+        Looks at each photo and puts it in a group (it comes before the SigLIP 2 guess; your own fixes still win). It also writes what it sees, the text it reads and how many people. It runs in Ollama on this computer: no photo is sent anywhere. Set it up under “AI setup” below.
       </p>
       <div className="stats">
         <div><b>{c.done.toLocaleString()}</b><span>of {photos.length.toLocaleString()} photos have an answer</span></div>

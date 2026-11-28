@@ -23,11 +23,21 @@ import { useSimilar } from './pictures/groups';
 import { Search } from './views/Search';
 import { CleanUp, MoveToGroup } from './views/CleanUp';
 import { topicsByItem, useTopics } from './search/topics';
-import { TryAI } from './views/TryAI';
+import { Scan } from './views/Scan';
+import { Food, Videos, Work } from './views/Types';
 import { resumeAiIfWanted } from './ai/run';
 import { resumeReadIfWanted } from './read/reader';
 
-type View = 'photos' | 'search' | 'places' | 'people' | 'folders' | 'duplicates' | 'cleanup' | 'ai' | 'setup';
+type View = 'scan' | 'photos' | 'people' | 'work' | 'food' | 'places' | 'videos' | 'cleanup' | 'duplicates' | 'search' | 'folders' | 'setup';
+/** Page titles. The menu has three parts: Scan, Photos by type, Tools. */
+const TITLES: Record<View, string> = {
+  scan: 'Scan', photos: 'All photos', people: 'People', work: 'Work', food: 'Food', places: 'Places', videos: 'Videos',
+  cleanup: 'Junk: review and trash', duplicates: 'Duplicates', search: 'Search', folders: 'Folders', setup: 'Choose photos & backup',
+};
+/** Pages without the search box and filters at the top. */
+const NO_FILTERS: View[] = ['scan', 'setup', 'folders'];
+/** Pages without "Select" at the top (they have their own ticks, or nothing to tick). */
+const NO_SELECT: View[] = ['scan', 'setup', 'folders', 'duplicates', 'cleanup'];
 const DEMO = new URLSearchParams(location.search).has('demo');
 const lib = new Library(DEMO ? 'photo-organizer-demo' : 'photo-organizer');
 const KINDS: { k: Kind; label: string }[] = [
@@ -100,6 +110,8 @@ export default function App() {
   // Extra copies: identical files, plus other copies of the same photo found by comparing the pictures.
   const dupCount = useMemo(() => [...exactAll, ...similar.same].reduce((s, g) => s + g.length - 1, 0), [exactAll, similar.same]);
   const placeCount = useMemo(() => items.filter((i) => i.lat != null).length, [items]);
+  const videoCount = useMemo(() => items.filter((i) => i.kind === 'video').length, [items]);
+  const cameras = useMemo(() => [...new Set(items.map((i) => i.camera).filter((c): c is string => !!c))].sort(), [items]);
 
   type Walk = (onFolder: (folder: Folder, media: Item[], subs: Folder[]) => Promise<void>) => Promise<Folder[] | void>;
   /**
@@ -354,7 +366,8 @@ export default function App() {
     <button className={`nav ${view === v ? 'on' : ''}`} onClick={() => setView(v)}>{label}{n != null && <span>{n.toLocaleString()}</span>}</button>
   );
   const kindsOn = (k: Kind) => filters.kinds.includes(k);
-  const active = filters.kinds.length || filters.q || filters.from || filters.to || filters.minSize != null || filters.withPlace !== 'any' || filters.folderId;
+  const active = filters.kinds.length || filters.q || filters.from || filters.to || filters.minSize != null || filters.maxSize != null || filters.withPlace !== 'any' || filters.folderId || filters.camera;
+  const withFilters = !NO_FILTERS.includes(view);
 
   const bk = useBackup();
   if (!loaded) return <div className="more">Opening your library…</div>;
@@ -362,16 +375,21 @@ export default function App() {
     <div className={`shell${selecting || undo ? ' has-bottom' : ''}`}>
       <nav className="rail" aria-label="Views">
         <div className="brand"><img src={`${import.meta.env.BASE_URL}icon.svg`} alt="" />Photo Organizer</div>
-        {nav('photos', 'Photos', items.length)}
-        {nav('search', 'Search')}
-        {nav('places', 'Places', placeCount)}
+        {nav('scan', 'Scan')}
+        <div className="navhead">Photos by type</div>
+        {nav('photos', 'All photos', items.length)}
         {nav('people', 'People')}
-        {nav('folders', 'Folders')}
+        {nav('work', 'Work')}
+        {nav('food', 'Food')}
+        {nav('places', 'Places', placeCount)}
+        {nav('videos', 'Videos', videoCount)}
+        {nav('cleanup', 'Junk')}
         {nav('duplicates', 'Duplicates', dupCount)}
-        {nav('cleanup', 'Clean up')}
-        {nav('ai', 'Try the AI')}
+        <div className="navhead">Tools</div>
+        {nav('search', 'Search')}
+        {nav('folders', 'Folders')}
+        {nav('setup', 'Choose photos & backup')}
         <div className="grow" />
-        {nav('setup', 'Choose photos')}
         {!DEMO && (
           <button className={`who bk ${!bk.folder || bk.needsPermission || bk.needsSignIn || bk.newer || bk.error || bk.shrunk ? 'warn' : ''}`} onClick={() => setView('setup')} title="Backup of your library, faces and names">
             {bk.newer ? '⚠ Backup: newer on another PC' : bk.needsSignIn ? '⚠ Backup: sign in with Google' : !bk.folder ? '⚠ Backup is off' : bk.needsPermission ? '⚠ Backup paused' : bk.shrunk ? '⚠ Backup: waiting for you' : bk.error ? '⚠ Backup failed' : bk.saving ? 'Backup: saving…' : bk.savedAt ? `Backup ✓ ${when(bk.savedAt)}` : 'Backup: not saved yet'}
@@ -382,33 +400,35 @@ export default function App() {
       </nav>
       <div className="main">
         <header className="top">
-          <h1>{{ photos: 'Photos', search: 'Search', places: 'Places', people: 'People', folders: 'Folders', duplicates: 'Duplicates', cleanup: 'Clean up', ai: 'Try the AI', setup: 'Choose photos' }[view]}</h1>
-          {view !== 'setup' && view !== 'folders' && (
+          <h1>{TITLES[view]}</h1>
+          {withFilters && (
             <>
               <input className="search" type="search" id="q" placeholder="Search names, people, topics, folders, camera…" value={filters.q} onChange={(e) => setFilters({ ...filters, q: e.target.value })} />
-              {KINDS.map(({ k, label }) => (
+              {view === 'photos' && KINDS.map(({ k, label }) => (
                 <button key={k} className={`chip ${kindsOn(k) ? 'on' : ''}`} onClick={() => setFilters({ ...filters, kinds: kindsOn(k) ? filters.kinds.filter((x) => x !== k) : [...filters.kinds, k] })}>{label}</button>
               ))}
               <button className={`chip ${showFilters ? 'on' : ''}`} onClick={() => setShowFilters(!showFilters)}>More filters</button>
               {active ? <button className="chip" onClick={() => setFilters(emptyFilters)}>Clear</button> : null}
-              <span className="count">{shown.length.toLocaleString()} of {items.length.toLocaleString()}</span>
-              {view !== 'duplicates' && view !== 'cleanup' && view !== 'ai' && items.length > 0 && <button className={`btn small ${selecting ? 'primary' : ''}`} id="select" onClick={() => (selecting ? stopSelecting() : startSelecting())} title="Tick photos to move them to the trash">{selecting ? 'Done selecting' : 'Select'}</button>}
+              {view === 'photos' ? <span className="count">{shown.length.toLocaleString()} of {items.length.toLocaleString()}</span> : <span className="count" />}
+              {!NO_SELECT.includes(view) && items.length > 0 && <button className={`btn small ${selecting ? 'primary' : ''}`} id="select" onClick={() => (selecting ? stopSelecting() : startSelecting())} title="Tick photos to move them to the trash">{selecting ? 'Done selecting' : 'Select'}</button>}
             </>
           )}
         </header>
         <div style={{ display: 'grid', gridTemplateRows: 'auto 1fr', minHeight: 0 }}>
-          {showFilters && view !== 'setup' && view !== 'folders' ? (
+          {showFilters && withFilters ? (
             <div className="filters">
               <label>From<input type="date" id="from" value={filters.from ?? ''} onChange={(e) => setFilters({ ...filters, from: e.target.value || undefined })} /></label>
               <label>To<input type="date" id="to" value={filters.to ?? ''} onChange={(e) => setFilters({ ...filters, to: e.target.value || undefined })} /></label>
               <label>Bigger than (MB)<input type="number" id="minmb" min="0" step="0.5" value={filters.minSize != null ? filters.minSize / 1e6 : ''} onChange={(e) => setFilters({ ...filters, minSize: e.target.value ? Number(e.target.value) * 1e6 : undefined })} style={{ width: 110 }} /></label>
               <label>Smaller than (MB)<input type="number" id="maxmb" min="0" step="0.5" value={filters.maxSize != null ? filters.maxSize / 1e6 : ''} onChange={(e) => setFilters({ ...filters, maxSize: e.target.value ? Number(e.target.value) * 1e6 : undefined })} style={{ width: 110 }} /></label>
+              <label>Camera<select id="camera" value={filters.camera ?? ''} onChange={(e) => setFilters({ ...filters, camera: e.target.value || undefined })}><option value="">Any</option><option value="-">No camera saved</option>{cameras.map((c) => <option key={c} value={c}>{c}</option>)}</select></label>
               <label>Location<select id="place" value={filters.withPlace} onChange={(e) => setFilters({ ...filters, withPlace: e.target.value as Filters['withPlace'] })}><option value="any">Any</option><option value="yes">Has a place</option><option value="no">No place</option></select></label>
               {filters.folderId && <span className="chip on" onClick={() => setFilters({ ...filters, folderId: undefined })}>Folder: {fx.by.get(filters.folderId)?.name} ✕</span>}
             </div>
           ) : <div />}
           <main className="content">
             {view !== 'setup' && <BackupNotice demo={DEMO} />}
+            {view === 'scan' && <Scan items={shown} all={items} similar={similar} readOnly={!DEMO && (isLocal ? needsReopen : !signedIn) && !gpCount} onOpen={open} onPeople={() => setView('people')} />}
             {error && (error === NEEDS_SIGN_IN
               ? <div className="notice row" style={{ marginBottom: 12 }}><span>{error}</span><button className="btn primary" onClick={() => signIn().then(() => { setSignedIn(true); setError(''); }, (e) => setError((e as Error).message))}>Sign in again</button></div>
               : <p className="notice">{error}</p>)}
@@ -417,12 +437,14 @@ export default function App() {
             {needsReopen && view !== 'setup' && <div className="notice row" style={{ marginBottom: 12 }}><span>To show the pictures, the browser needs your OK to open “{meta.localName}” again.</span><button className="btn primary" onClick={reopen}>Open folder</button></div>}
             {view === 'photos' && (items.length ? <MonthGrid items={shown} onOpen={open} onBroken={onBroken} /> : <div className="panel"><h2>No photos yet</h2><p className="muted">Choose a folder with photos to get started.</p><div className="row"><button className="btn primary" onClick={() => setView('setup')}>Choose folder</button></div></div>)}
             {view === 'search' && <Search items={shown} all={items} onOpen={open} onSetup={() => setView('setup')} />}
+            {view === 'work' && <Work items={shown} onOpen={open} onScan={() => setView('scan')} onBroken={onBroken} />}
+            {view === 'food' && <Food items={shown} onOpen={open} onScan={() => setView('scan')} onBroken={onBroken} />}
+            {view === 'videos' && <Videos items={shown} onOpen={open} pathOf={fx.pathOf} onBroken={onBroken} />}
             {view === 'places' && <Places items={shown} onOpen={open} />}
             {view === 'people' && <People items={shown} onOpen={open} readOnly={!DEMO && !gpCount && (isLocal ? needsReopen : !signedIn)} />}
             {view === 'folders' && <Folders folders={folders} items={items} roots={folderRoots} children={fx.children} onPick={(f) => { setFilters({ ...emptyFilters, folderId: f.id }); setShowFilters(true); setView('photos'); }} />}
-            {view === 'duplicates' && <Duplicates items={shown} all={items} similar={similar} pathOf={fx.pathOf} onTrash={(list) => askTrash(list.map((x) => x.id))} onOpen={open} readOnly={!DEMO && (isLocal ? !canWrite || needsReopen : !signedIn)} local={isLocal} />}
-            {view === 'cleanup' && <CleanUp items={shown} all={items} onOpen={open} pathOf={fx.pathOf} />}
-            {view === 'ai' && <TryAI items={shown} all={items} onOpen={open} />}
+            {view === 'duplicates' && <Duplicates items={shown} all={items} similar={similar} pathOf={fx.pathOf} onTrash={(list) => askTrash(list.map((x) => x.id))} onOpen={open} readOnly={!DEMO && (isLocal ? !canWrite || needsReopen : !signedIn)} local={isLocal} onScan={() => setView('scan')} />}
+            {view === 'cleanup' && <CleanUp items={shown} all={items} onOpen={open} pathOf={fx.pathOf} onScan={() => setView('scan')} />}
             {view === 'setup' && <Setup demo={DEMO} source={meta.source} localName={meta.localName} onChooseFolder={chooseFolder} onChooseFiles={chooseFiles} roots={meta.source === 'drive' ? meta.roots : []} signedIn={signedIn} setSignedIn={setSignedIn} onScan={scan} scanning={scanning} progress={progress} onStop={() => { stopRef.current.stop = true; }} lastScan={meta.lastScan} onClear={async () => { await lib.clear(); setItems([]); setFolders([]); setMeta({ roots: [] }); }} gpCount={gpCount} gpLastScan={meta.gpLastScan} onScanGp={scanGp} />}
           </main>
         </div>

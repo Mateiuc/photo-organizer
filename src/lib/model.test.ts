@@ -58,6 +58,11 @@ describe('filters', () => {
   it('by kind', () => expect(applyFilters(items, { ...emptyFilters, kinds: ['video'] }, p, inF).map((i) => i.id)).toEqual(['1']));
   it('by date', () => expect(applyFilters(items, { ...emptyFilters, to: '2016-01-01' }, p, inF).map((i) => i.id)).toEqual(['2']));
   it('by place and size', () => expect(applyFilters(items, { ...emptyFilters, withPlace: 'yes', minSize: 1e6 }, p, inF).map((i) => i.id)).toEqual(['2']));
+  it('by camera', () => {
+    const cams = [base({ id: 'a', camera: 'Apple iPhone 12' }), base({ id: 'b', camera: 'Canon EOS' }), base({ id: 'c' })];
+    expect(applyFilters(cams, { ...emptyFilters, camera: 'Canon EOS' }, p, inF).map((i) => i.id)).toEqual(['b']);
+    expect(applyFilters(cams, { ...emptyFilters, camera: '-' }, p, inF).map((i) => i.id)).toEqual(['c']);
+  });
 });
 
 it('resizes Drive thumbnails', () => expect(sizedThumb('https://lh3.googleusercontent.com/abc=s220', 1600)).toBe('https://lh3.googleusercontent.com/abc=s1600'));

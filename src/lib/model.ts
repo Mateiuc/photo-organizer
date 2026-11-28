@@ -286,6 +286,7 @@ export interface Filters {
   maxSize?: number;
   withPlace?: 'any' | 'yes' | 'no';
   folderId?: string; // includes subfolders
+  camera?: string; // exact camera name; '-' = no camera saved
 }
 
 export const emptyFilters: Filters = { kinds: [], q: '', withPlace: 'any' };
@@ -300,6 +301,7 @@ export function applyFilters(items: Item[], f: Filters, pathOf: (id?: string) =>
     if (f.maxSize != null && it.size > f.maxSize) return false;
     if (f.withPlace === 'yes' && it.lat == null) return false;
     if (f.withPlace === 'no' && it.lat != null) return false;
+    if (f.camera && (f.camera === '-' ? !!it.camera : it.camera !== f.camera)) return false;
     if (f.folderId && !inFolder(it.folderId, f.folderId) && !it.gp?.albums?.includes(f.folderId)) return false;
     if (q && !(it.name.toLowerCase().includes(q) || pathOf(it.folderId).toLowerCase().includes(q) || (it.camera ?? '').toLowerCase().includes(q) || it.tags.some((t) => t.toLowerCase().includes(q)) || (extra?.(it) ?? '').toLowerCase().includes(q))) return false;
     return true;

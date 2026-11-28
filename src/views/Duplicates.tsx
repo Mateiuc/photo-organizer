@@ -29,8 +29,8 @@ function Details({ x, pathOf, why, note, dims }: { x: Item; pathOf: (id?: string
   );
 }
 
-/** Start, pause and progress of "Compare pictures". */
-function ComparePanel({ all, readOnly, similar }: { all: Item[]; readOnly: boolean; similar: Similar }) {
+/** On Scan: start, pause and progress of "Compare pictures" (the Duplicates check). */
+export function ComparePanel({ all, readOnly, similar }: { all: Item[]; readOnly: boolean; similar: Similar }) {
   const st = usePictures();
   const photos = useMemo(() => all.filter(comparable), [all]);
   const left = useMemo(() => photos.filter((x) => needsLook(x, st.recs.get(x.id))).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -39,9 +39,10 @@ function ComparePanel({ all, readOnly, similar }: { all: Item[]; readOnly: boole
   if (!st.loaded) return <div className="panel"><span className="muted">Opening the picture comparison…</span></div>;
   return (
     <div className="panel">
+      <h2 style={{ margin: 0 }}>Duplicates check</h2>
       {r.running ? <ReadProgress run={r} more="The sets below update every half minute." /> : (
         <>
-          {left > 0 && <p className="muted">To find copies that aren't identical files, the app compares the pictures themselves, with an AI picture model from Google (MediaPipe). It looks at a small copy of each photo once, on this computer: no photo is sent anywhere. What it learns is kept in this browser and in your backup. Each photo is read only once: the same look also sorts it for Clean up (its AI, about 370 MB, is downloaded the first time).</p>}
+          {left > 0 && <p className="muted">To find copies that aren't identical files, the app compares the pictures themselves, with an AI picture model from Google (MediaPipe). It looks at a small copy of each photo once, on this computer: no photo is sent anywhere. What it learns is kept in this browser and in your backup. Each photo is read only once: the same look also sorts it for Junk (its AI, about 370 MB, is downloaded the first time).</p>}
           <div className="row">
             {left > 0 && <button className="btn primary" disabled={readOnly && !all.some((x) => x.gp)} onClick={() => comparePictures(all)}>{left < photos.length ? `Compare ${left.toLocaleString()} new photos` : `Compare ${left.toLocaleString()} photos`}</button>}
             {left > 0 && <span className="muted">You can pause and carry on later.</span>}
@@ -56,8 +57,22 @@ function ComparePanel({ all, readOnly, similar }: { all: Item[]; readOnly: boole
   );
 }
 
-export function Duplicates({ items, all, similar, pathOf, onTrash, onOpen, readOnly, local }: {
-  items: Item[]; all: Item[]; similar: Similar; pathOf: (id?: string) => string; onTrash: (list: Item[]) => void; onOpen: (list: Item[], i: number) => void; readOnly: boolean; local?: boolean;
+/** On Duplicates: how far the Duplicates check on the Scan page is. */
+function CompareNote({ all, onScan }: { all: Item[]; onScan?: () => void }) {
+  const st = usePictures();
+  const photos = useMemo(() => all.filter(comparable), [all]);
+  const left = useMemo(() => photos.filter((x) => needsLook(x, st.recs.get(x.id))).length, [photos, st.v]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!st.loaded || (!left && !st.run.running)) return null;
+  return (
+    <div className="notice row" style={{ margin: 0 }}>
+      <span>{st.run.running ? `The Duplicates check is going: ${st.run.done.toLocaleString()} of ${st.run.total.toLocaleString()} read. The sets below update every half minute.` : `${left.toLocaleString()} photos are not compared yet.`}</span>
+      {onScan && <button className="btn" onClick={onScan}>Open Scan</button>}
+    </div>
+  );
+}
+
+export function Duplicates({ items, all, similar, pathOf, onTrash, onOpen, readOnly, local, onScan }: {
+  items: Item[]; all: Item[]; similar: Similar; pathOf: (id?: string) => string; onTrash: (list: Item[]) => void; onOpen: (list: Item[], i: number) => void; readOnly: boolean; local?: boolean; onScan?: () => void;
 }) {
   // Google Photos copies go to Google Photos' Trash through the helper add-on; files in a folder or Drive need it open.
   const canRemove = (x: Item) => !!x.gp || !readOnly;
@@ -158,7 +173,7 @@ export function Duplicates({ items, all, similar, pathOf, onTrash, onOpen, readO
         <button className={`chip ${tab === 'alike' ? 'on' : ''}`} onClick={() => go('alike')}>Look-alikes · {notKept(alikeGroups).length.toLocaleString()}</button>
         {empty.length > 0 && <button className={`chip ${tab === 'empty' ? 'on' : ''}`} onClick={() => go('empty')}>Empty files · {empty[0].length.toLocaleString()}</button>}
       </div>
-      {(tab === 'same' || tab === 'alike') && <ComparePanel all={all} readOnly={readOnly} similar={similar} />}
+      {(tab === 'same' || tab === 'alike') && <CompareNote all={all} onScan={onScan} />}
       <div className="panel">
         <div className="stats">
           <div><b>{groups.length.toLocaleString()}</b><span>{showKept ? 'kept sets' : 'sets left'}</span></div>
