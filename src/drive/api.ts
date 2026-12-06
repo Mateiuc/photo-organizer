@@ -18,6 +18,46 @@ let token: { value: string; exp: number } | null = null;
 // Keep the token (valid about an hour) across page reloads, so a refresh doesn't need a new sign-in popup.
 try { const t = JSON.parse(sessionStorage.getItem('po.token') ?? 'null'); if (t && t.exp > Date.now() + 60_000) token = t; } catch {}
 
+// Renew the sign-in by itself about 5 minutes before the hour runs out, so long runs (Gemma, backup) don't stop.
+// Google may still block this without a click; then it falls back to "Sign in again" as before.
+// The last attempt is kept in localStorage 'po.renew.last' (and the console) to see whether it worked.
+let renewTimer: ReturnType<typeof setTimeout> | undefined;
+const RENEW_BEFORE = 5 * 60_000;
+function scheduleRenew() {
+  if (renewTimer) clearTimeout(renewTimer);
+  if (!token) return;
+  renewTimer = setTimeout(renewSilently, Math.max(5_000, token.exp - Date.now() - RENEW_BEFORE));
+}
+function noteRenew(ok: boolean, why: string) {
+  const line = `${new Date().toLocaleString()}: ${ok ? 'renewed' : 'NOT renewed'}${why ? ' (' + why + ')' : ''}`;
+  console.info('[Photo Organizer] Google sign-in ' + line);
+  try { localStorage.setItem('po.renew.last', line); } catch {}
+}
+function keepToken(r: any) {
+  token = { value: r.access_token, exp: Date.now() + Number(r.expires_in) * 1000 };
+  try { sessionStorage.setItem('po.token', JSON.stringify(token)); } catch {}
+  try { localStorage.setItem('po.signedIn', '1'); } catch {}
+  scheduleRenew();
+}
+async function renewSilently() {
+  const id = clientId();
+  if (!id || !token) return;
+  try { await loadGis(); } catch (e) { noteRenew(false, (e as Error).message); return; }
+  const c = window.google.accounts.oauth2.initTokenClient({
+    client_id: id,
+    scope: SCOPE,
+    callback: (r: any) => {
+      if (r.error) return noteRenew(false, r.error_description || r.error);
+      keepToken(r);
+      noteRenew(true, '');
+      window.dispatchEvent(new Event('po-signed-in'));
+    },
+    error_callback: (e: any) => noteRenew(false, e?.type || e?.message || 'blocked'),
+  });
+  c.requestAccessToken({ prompt: '' });
+}
+if (token) scheduleRenew();
+
 /** Thrown when Drive needs a new sign-in. Browsers only allow the sign-in popup right after a click. */
 export const NEEDS_SIGN_IN = 'Your Google sign-in has expired. Click “Sign in again” to continue.';
 let tokenClient: any = null;
@@ -60,10 +100,8 @@ export async function signIn(prompt: '' | 'consent' = ''): Promise<string> {
       scope: SCOPE,
       callback: (r: any) => {
         if (r.error) return rej(new Error(r.error_description || r.error));
-        token = { value: r.access_token, exp: Date.now() + Number(r.expires_in) * 1000 };
-        try { sessionStorage.setItem('po.token', JSON.stringify(token)); } catch {}
-        try { localStorage.setItem('po.signedIn', '1'); } catch {}
-        res(token.value);
+        keepToken(r);
+        res(token!.value);
       },
       error_callback: (e: any) => rej(new Error(e?.message || 'Sign-in was closed.')),
     });
@@ -74,6 +112,7 @@ export async function signIn(prompt: '' | 'consent' = ''): Promise<string> {
 export function signOut() {
   if (token && window.google?.accounts?.oauth2) window.google.accounts.oauth2.revoke(token.value, () => {});
   token = null;
+  if (renewTimer) clearTimeout(renewTimer);
   try { localStorage.removeItem('po.signedIn'); sessionStorage.removeItem('po.token'); } catch {}
 }
 
